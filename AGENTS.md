@@ -228,3 +228,46 @@ radio; or marks hardware or on-air validation done.
 - [ ] New behaviour has a test; new numbers have a result file
 - [ ] Docs that describe the change are updated and their links resolve
 - [ ] Validation state still reads: hardware not validated, on-air not validated
+
+## Regras complementares de trabalho
+
+Em caso de conflito, prevalecem as instruções específicas acima.
+
+### Antes de editar
+
+- Responde em português europeu, salvo indicação em contrário. Mantém o idioma e as convenções do código, da documentação e da interface do projeto.
+- Confirma o ramo de base e o estado local com `git status --short --branch`. Preserva o trabalho em curso. Consulta as instruções da pasta, o guia do projeto e a parte relevante da integração contínua (CI).
+- Define o resultado observável e o comando que o comprova. Para um erro, começa por reproduzi-lo e deixa um teste de regressão sempre que possível.
+- Localiza os pontos de entrada, os consumidores e os testes com pesquisas específicas. Usa o mapa do projeto quando existir. Evita ler árvores inteiras, binários, ficheiros gerados e registos extensos.
+
+### Ao implementar
+
+- Faz a alteração mais pequena que resolva o pedido completo. Inclui os testes, a migração de dados e a documentação que o comportamento exigir. Separa limpezas sem relação com o pedido.
+- Reutiliza primeiro os padrões do projeto, a biblioteca padrão e as dependências instaladas. Para uma dependência nova, verifica a licença, o impacto no tamanho e o ficheiro de versões.
+- Altera a fonte dos dados gerados e executa o gerador previsto. Preserva as referências congeladas, o formato dos dados guardados e a compatibilidade das interfaces.
+- Mantém segredos, chaves de assinatura, dados pessoais e registos de sessões fora dos commits e dos relatórios.
+
+### Ao verificar e entregar
+
+- Durante a edição, começa pelo teste mais próximo da alteração. Antes da entrega, executa as verificações exigidas pelo projeto. Respeita as instruções específicas do diretório e confirma os comandos na versão atual do código.
+- Para otimizar, define primeiro a métrica, a carga e o critério de aceitação. Compara a mesma entrada nas duas revisões, no mesmo ambiente. Confirma que o resultado funcional se mantém e comunica a variação entre repetições.
+- Mantém o código de saída real de cada comando. Distingue sucesso, falha, teste omitido e verificação pendente. Mostra apenas o excerto útil de uma falha.
+- Revê o diff, incluindo ficheiros novos. Se for pedido um ramo, usa `codex/<tema>` salvo convenção local. Deixa a integração para quem mantém o projeto, salvo instrução explícita e compatível com as regras do projeto.
+- Conclui com o que mudou, os comandos executados e respetivos resultados, e o que ficou por validar.
+
+## z-30 · Rust e processamento de sinal
+
+Consulta as secções 3 a 8 acima. Para qualquer alteração a emissão, PTT ou configuração, começa por `docs/safety.md`. Preserva a verificação de cada trama, a recusa de emissão em caso de dúvida e os testes de paragem. Usa o ensaio de software sem ativar equipamento.
+
+### Verificação
+
+- Se alteraste uma crate, executa `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` e `cargo test --workspace --release --locked`.
+- Em `research/` ou na geração de resultados, corre também `python -m pytest research/tests -q` e `cargo test -p z30-cli --release --locked --test suite_output`.
+- Preserva `fixtures/golden/` e `tests/vectors/`. Verifica `sha256sum --check --strict FROZEN.sha256` dentro de cada pasta. Uma divergência exige investigar o código.
+- Para documentação isolada, verifica as ligações e os caminhos referidos. Evita recompilar o espaço de trabalho sem necessidade.
+
+### Otimização
+
+Mantém o callback de áudio sem alocações e confirma `crates/z30-io/tests/callback_alloc.rs`. Compila com `cargo build --release --locked -p z30-cli`. Em Linux, usa `./target/release/z30 --benchmark perf` para analisar latência, CPU e alocações.
+
+Se muda uma descodificação, repete os testes de referência, cancelamento de interferência e canal. Fixa canais, sementes e critérios antes da comparação emparelhada. Segue `docs/research-process.md` e `docs/benchmarking.md` para publicar números. Os ensaios curtos da CI são exploratórios. Uma estimativa publicada do ponto de cruzamento exige pelo menos 200 tramas por ponto.
