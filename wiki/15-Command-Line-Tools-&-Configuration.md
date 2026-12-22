@@ -81,14 +81,18 @@ poll_interval_ms = 1000   # rig readback interval; values outside 250..3000 are 
 # output_device = "USB Audio CODEC"
 tx_level = 0.0           # of full scale; transmit refused at 0, and above 1 or NaN (refused, not clamped)
 
-[receiver]
-band_lo_hz = 200.0
-band_hi_hz = 2800.0
-max_candidates = 50
-passes = 3               # 1 disables SIC
-max_drift_hz = 4.0
+[receiver]                # a value outside its range is refused, not adjusted
+band_lo_hz = 200.0       # 0..3000, and at least 50 Hz below band_hi_hz
+band_hi_hz = 2800.0      # 0..3000
+max_candidates = 50      # 1..500
+passes = 3               # 1..3; 1 disables SIC
+max_drift_hz = 4.0       # 0..8
 ap_enabled = false       # a priori decoding; decodes it recovers are labelled a1-a6
 ```
+
+A `[receiver]` value outside its range is an error that names the setting and its range, and the
+file is left as it is. The CLI stops there; `z30-gui` starts with the defaults, on which it cannot
+transmit, and does not save over the file until the value is corrected.
 
 Safety limits (the 40 s PTT watchdog, the band plans) are compile-time constants, not
 configuration: nothing in this file can raise them.

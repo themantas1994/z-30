@@ -61,9 +61,17 @@ pub fn logbook_path() -> PathBuf {
 }
 
 /// Loads a configuration. A missing file is the default (unconfigured - transmit refused).
+/// Receiver settings no decoder can use are refused here, because nothing after this checks them;
+/// a poll interval or transmit level out of range is dealt with where it is used.
 pub fn load_config(path: &Path) -> Result<Config, String> {
     match std::fs::read_to_string(path) {
-        Ok(s) => toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display())),
+        Ok(s) => {
+            let c: Config = toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display()))?;
+            match c.receiver.problems() {
+                bad if bad.is_empty() => Ok(c),
+                bad => Err(format!("{}: {}", path.display(), bad.join("; "))),
+            }
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
@@ -295,6 +303,18 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         save_config(&path, &station("K1ABC")).unwrap();
         assert_eq!(load_config(&path).unwrap(), station("K1ABC"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_setting_out_of_range_is_named_and_the_file_is_left_alone() {
+        let dir = scratch("range");
+        let path = dir.join("config.toml");
+        let text = "[station]\ncallsign = \"K1ABC\"\n\n[receiver]\npasses = 5\n";
+        std::fs::write(&path, text).unwrap();
+        let e = load_config(&path).unwrap_err();
+        assert!(e.contains("config.toml") && e.contains("[receiver] passes 5 is outside 1..=3"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         std::fs::remove_dir_all(dir).ok();
     }
 
