@@ -99,6 +99,8 @@ pub struct Engine {
     tx_enabled: bool,
     tune_pending: bool,
     active_tx: Option<(i64, String)>,
+    /// The sequencer as it was when the frame being sent was planned.
+    tx_context: Option<Sequencer>,
     decodes: VecDeque<DecodeRow>,
     next_id: u64,
     stats: DecodeStats,
@@ -132,6 +134,7 @@ impl Engine {
             tx_enabled: false,
             tune_pending: false,
             active_tx: None,
+            tx_context: None,
             decodes: VecDeque::new(),
             next_id: 1,
             stats: DecodeStats::default(),
@@ -299,7 +302,8 @@ impl Engine {
                     if let Some(seq) = self.seq.as_mut() {
                         match seq.answer(&row.decode, row.slot) {
                             Ok(()) => {
-                                // Answer in the other slot, on their frequency unless held.
+                                // Answer in the other slot and listen on their frequency. The
+                                // TX audio frequency stays where the operator set it.
                                 let mut c = (*self.config).clone();
                                 c.operating.tx_slot = if row.slot.rem_euclid(2) == 0 { TxSlot::Odd } else { TxSlot::Even };
                                 c.operating.rx_audio_hz = row.freq_hz;
@@ -405,6 +409,11 @@ impl Engine {
         if self.config.operating.auto_sequence {
             if let Some(seq) = self.seq.as_mut() {
                 let notes = seq.on_decodes(&report.decodes, slot);
+                if notes.iter().any(|n| matches!(n, QsoNote::Complete(_))) {
+                    // Their 73 closed the contact while our RR73 is on the air: the end of that
+                    // frame must not log it a second time.
+                    self.tx_context = None;
+                }
                 self.handle_notes(notes, now_ms);
             }
         }
@@ -444,12 +453,11 @@ impl Engine {
                         _ => None,
                     };
                     rec.tx_power_w = self.config.station.configured_tx_power_w.map(|p| Sourced::new(p, Provenance::Configured));
-                    if self.config.operating.auto_log {
-                        match rec.validate() {
-                            Ok(()) => self.events.push(Event::ContactComplete(rec)),
-                            Err(why) => self.events.push(Event::TxFault(format!("contact not logged: {why}"))),
-                        }
-                    }
+                    self.events.push(match rec.validate() {
+                        Ok(()) if self.config.operating.auto_log => Event::ContactComplete(rec),
+                        Ok(()) => Event::ContactNotLogged(rec),
+                        Err(why) => Event::TxFault(format!("contact not logged: {why}")),
+                    });
                 }
             }
         }
@@ -603,6 +611,7 @@ impl Engine {
         match perm.frame.take() {
             Some(frame) => {
                 let text = frame.message().to_string();
+                self.tx_context = self.seq.clone();
                 Some(plan(TxKind::Frame(Box::new(frame)), text))
             }
             None => {
@@ -626,16 +635,27 @@ impl Engine {
     /// so can be logged): a frame that was cut short, halted, failed or ended by the watchdog did
     /// not put the whole message on the air (F-17: a late key used to truncate the frame and still
     /// report it completed, logging a 73/RR73 that was not fully sent).
+    ///
+    /// What it advances is the exchange the frame was planned in. The operator or a late decode can
+    /// move the sequencer while the frame is on the air: crediting the frame to the new state lost
+    /// the contact a final 73 had completed, or logged one whose RR73 was never sent.
     pub fn tx_finished(&mut self, slot: i64, outcome: &TxOutcome, now_ms: u64) {
         let was_frame = self.active_tx.as_ref().is_some_and(|(_, t)| t != "TUNE");
         self.active_tx = None;
         self.events.push(Event::TxFinished { slot, outcome: outcome.clone() });
-        if *outcome == TxOutcome::Complete && was_frame {
-            if let Some(seq) = self.seq.as_mut() {
-                let notes = seq.on_transmitted(slot);
-                self.handle_notes(notes, now_ms);
-            }
+        let context = self.tx_context.take();
+        if *outcome != TxOutcome::Complete || !was_frame {
+            return;
         }
+        let (Some(seq), Some(mut sent_by)) = (self.seq.as_mut(), context) else { return };
+        let notes = if seq.next_message() == sent_by.next_message() {
+            seq.on_transmitted(slot)
+        } else {
+            let mut notes = sent_by.on_transmitted(slot);
+            notes.retain(|n| matches!(n, QsoNote::Complete(_)));
+            notes
+        };
+        self.handle_notes(notes, now_ms);
     }
 
     /// Queues an event from the runtime (hardware state the engine does not observe itself).

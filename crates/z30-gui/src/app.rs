@@ -225,6 +225,9 @@ impl App {
                     Color32::YELLOW,
                 ),
                 Event::LogFailed { call, error } => (format!("NOT LOGGED: {call} - {error}"), Color32::RED),
+                Event::ContactNotLogged(r) => {
+                    (format!("Contact with {} complete, NOT LOGGED: automatic logging is off", r.call), Color32::YELLOW)
+                }
                 Event::SequencerWatchdog(n) => (format!("Stopped after {n} transmissions without an answer"), Color32::YELLOW),
                 Event::Logged(r) => (
                     format!(
