@@ -191,6 +191,28 @@ impl Default for ReceiverConfig {
     }
 }
 
+impl ReceiverConfig {
+    /// The settings no decoder can use, each named with its range: an inverted band panicked the
+    /// decoder every slot, and a huge drift search never ends.
+    pub fn problems(&self) -> Vec<String> {
+        let mut bad = Vec::new();
+        let (lo, hi) = (self.band_lo_hz, self.band_hi_hz);
+        if !((0.0..=3000.0).contains(&lo) && (0.0..=3000.0).contains(&hi) && hi - lo >= 50.0) {
+            bad.push(format!("[receiver] band_lo_hz {lo} to band_hi_hz {hi} is not a band of at least 50 Hz within 0..=3000"));
+        }
+        if !(1..=500).contains(&self.max_candidates) {
+            bad.push(format!("[receiver] max_candidates {} is outside 1..=500", self.max_candidates));
+        }
+        if !(1..=3).contains(&self.passes) {
+            bad.push(format!("[receiver] passes {} is outside 1..=3", self.passes));
+        }
+        if !(0.0..=8.0).contains(&self.max_drift_hz) {
+            bad.push(format!("[receiver] max_drift_hz {} is outside 0..=8", self.max_drift_hz));
+        }
+        bad
+    }
+}
+
 /// Everything.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -231,6 +253,7 @@ impl Config {
         if let Some(w) = self.station.configured_tx_power_w.filter(|w| !(w.is_finite() && *w > 0.0)) {
             bad.push(format!("[station] configured_tx_power_w {w} is not a power"));
         }
+        bad.extend(self.receiver.problems());
         if bad.is_empty() {
             Ok(())
         } else {
@@ -271,5 +294,49 @@ mod tests {
         assert_eq!(c.operating.dial_hz, None);
         // And no transmit level (N-09): the gate refuses 0.
         assert_eq!(c.audio.tx_level, 0.0);
+    }
+
+    fn with(set: impl Fn(&mut ReceiverConfig)) -> Result<(), String> {
+        let mut c = Config::default();
+        set(&mut c.receiver);
+        c.validate()
+    }
+
+    #[test]
+    fn receiver_settings_no_decoder_can_use_are_refused() {
+        for (lo, hi) in [(2000.0, 500.0), (1000.0, 1049.0), (-1.0, 2800.0), (200.0, 3001.0), (f64::NAN, 2800.0), (200.0, f64::NAN)] {
+            let e = with(|r| (r.band_lo_hz, r.band_hi_hz) = (lo, hi)).unwrap_err();
+            assert!(e.contains("[receiver] band_lo_hz") && e.contains("band_hi_hz"), "{lo}..{hi}: {e}");
+        }
+        for v in [-0.1, 8.1, 1e9, f64::INFINITY, f64::NAN] {
+            let e = with(|r| r.max_drift_hz = v).unwrap_err();
+            assert!(e.contains("[receiver] max_drift_hz"), "{e}");
+        }
+        for v in [0, 4, 5] {
+            let e = with(|r| r.passes = v).unwrap_err();
+            assert!(e.contains(&format!("[receiver] passes {v} is outside 1..=3")), "{e}");
+        }
+        for v in [0, 501] {
+            let e = with(|r| r.max_candidates = v).unwrap_err();
+            assert!(e.contains("[receiver] max_candidates"), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_defaults_and_both_ends_of_each_receiver_range_are_accepted() {
+        assert_eq!(Config::default().validate(), Ok(()));
+        for (lo, hi, drift, passes, candidates) in [(0.0, 3000.0, 0.0, 1, 1), (1000.0, 1050.0, 8.0, 3, 500)] {
+            let set = |r: &mut ReceiverConfig| {
+                *r = ReceiverConfig {
+                    band_lo_hz: lo,
+                    band_hi_hz: hi,
+                    max_drift_hz: drift,
+                    passes,
+                    max_candidates: candidates,
+                    ap_enabled: false,
+                }
+            };
+            assert_eq!(with(set), Ok(()));
+        }
     }
 }

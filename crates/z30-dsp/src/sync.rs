@@ -56,7 +56,7 @@ impl Spectrogram {
         let bin_hz = crate::DSP_RATE_HZ / NFFT as f64;
         let col0 = (lo_hz / bin_hz).floor().max(0.0) as usize;
         let col1 = ((hi_hz / bin_hz).ceil() as usize).min(NFFT / 2);
-        let width = col1 - col0;
+        let width = col1.saturating_sub(col0);
         let rows = (SLOT_SAMPLES - DSP_NSPS) / HOP + 1;
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(NFFT);
         let window: Vec<f32> =
@@ -390,6 +390,15 @@ mod tests {
     fn one_station() -> Vec<f32> {
         let (_, st) = random_station(&mut rng(4242), F0, DT, -10.0);
         synthesize(&Band { stations: vec![st], noise: true, ..Default::default() }, &mut rng(4243))
+    }
+
+    #[test]
+    fn a_search_band_with_no_room_for_a_signal_gives_no_decodes() {
+        let x = one_station();
+        for (band_lo_hz, band_hi_hz) in [(2000.0, 500.0), (1210.0, 1210.0), (5000.0, 9000.0)] {
+            let cfg = crate::slot::RxConfig { band_lo_hz, band_hi_hz, ..Default::default() };
+            assert!(crate::slot::decode_slot(&x, &cfg).decodes.is_empty(), "{band_lo_hz}..{band_hi_hz}");
+        }
     }
 
     fn coarse(x: &[f32]) -> Vec<Candidate> {
