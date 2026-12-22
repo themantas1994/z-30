@@ -327,7 +327,13 @@ Each defends against a different failure. Do not merge them.
    defence in depth. The GUI
    does not apply hardware settings while the line is keyed or pending, does not start a new
    runtime after an unconfirmed shutdown (it shows the warning in an otherwise empty window, review
-   N-1), and refuses the first close of the window with a warning;
+   N-1), and refuses the first close of the window with a warning. A minimised window is brought
+   back to show it, or only asks for attention under Wayland, which lets no application restore its
+   own window; the warning also goes to stderr. The check runs in `App::logic`, which eframe calls
+   for a hidden window too: in `App::ui` alone a minimised window closed at once with PTT keyed.
+   The events that report
+   faults are read there as well, and when nobody reads them the queue drops the oldest, never the
+   newest (`event_queue.rs::a_full_event_queue_keeps_the_newest_event`);
    CAT PTT, like serial and CM108, commands a release when it is opened, so a new runtime never
    assumes a line it did not command (`tx_runtime.rs::m2_shutdown_retries_an_unconfirmed_release_and_says_so_when_it_stays_unconfirmed`,
    `rigctld::tests::f17_the_cat_ptt_connection_is_open_and_released_before_the_first_key`,

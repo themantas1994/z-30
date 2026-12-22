@@ -107,6 +107,11 @@ Four independent layers stop a stuck transmitter; each covers a different failur
 | A panic hook and SIGINT/SIGTERM/SIGHUP / console-close handlers release every line | crashes and normal termination |
 | The operating system drops RTS/DTR when the serial port closes | even SIGKILL, for active-high serial PTT only; with `active_high = false` closing the port may key the radio (known open item, not yet verified on hardware) |
 
+**Closing the window while PTT is keyed**, or while a release is not confirmed, is refused once
+with a red warning, because closing stops z-30 retrying the release. A minimised window is brought
+back to show it; under Wayland, where an application cannot do that, its taskbar entry asks for
+attention: open the window before closing again. Check the radio; a second close exits anyway.
+
 **VOX is outside the watchdog.** With VOX there is no line to release; what bounds a VOX
 transmission, if the engine hangs, is only the audio queued for it (one 24 s frame).
 
