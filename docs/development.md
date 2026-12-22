@@ -105,7 +105,8 @@ a scan of the release binaries for the old W1AW default, a CLI encode → decode
 refusal check. Then: the whole workspace on the declared MSRV (build, clippy, tests); and the
 benchmark suite at exploratory size with a provenance check on every result file.
 
-`.github/workflows/ci.yml`: `cargo audit` of `Cargo.lock` against the RustSec database;
+`.github/workflows/ci.yml` (also weekly, because an advisory can appear without a push):
+`cargo audit` of `Cargo.lock` against the RustSec database;
 `cargo deny --locked check licenses`, which checks the licence of every crate in `Cargo.lock`
 (all platforms, all features) against [`deny.toml`](../deny.toml): only the licences the graph
 needs, each compatible with z-30's MIT licence, and two named exceptions (serialport's MPL-2.0,
@@ -121,7 +122,8 @@ the tree, and that
 
 Every workflow's token is read-only except the release job that publishes (`contents: write`).
 Third-party actions are pinned to a full commit SHA, with the tag it was resolved from in a
-comment; Dependabot updates both.
+comment; Dependabot updates both. It keeps `rand` and its companions in a group of their own: a
+bump there changes the benchmark instrument ([research-process.md](research-process.md)).
 
 ## House rules for the workspace
 
