@@ -57,13 +57,18 @@ logged contacts. Among them:
   stepped"**, red): check the clock, then arm again.
 - **"Logged …"** appears only after the logbook has actually written the contact.
   **"NOT LOGGED: <call> - <reason>"** (red) means it was not written.
+- **"Contact with <call> complete, NOT LOGGED: automatic logging is off"** (yellow): the exchange
+  finished and nothing records it. Turn on **log** in the settings, or enter it in your own log.
+
+A contact is credited to the message that was actually sent, so calling CQ or answering someone
+while the final 73 is still on the air does not lose it.
 
 If the logbook cannot be opened at start, a red banner, **"CONTACTS ARE NOT BEING LOGGED"**, with
 the reason, stays at the top of the window until the station is restarted with a working
 logbook. There is no in-memory stand-in: before the 2026-09-28 audit's remediation the GUI fell
 back to a logbook in memory, still said "Logged", and lost the contacts at exit.
 
-**Status bar.** Audio input running or stopped, input level (dBFS), overruns, the sound card's
+**Status bar.** Audio input running or stopped, input level (dBFS), overruns, xruns, the sound card's
 clock error as the sample-clock model estimates it ("measuring" until it has enough data), the
 last decode time and when it finished relative to the slot, missed slots, the median DT of
 recent decodes (a clock-error hint), and the operating system's clock status.

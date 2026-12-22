@@ -211,6 +211,8 @@ pub enum Event {
     /// A contact is complete and valid, and is to be logged. Not yet persisted: the runtime
     /// hands it to the logbook, and only the logbook's answer says whether it was written.
     ContactComplete(Box<QsoRecord>),
+    /// A contact is complete and valid, and automatic logging is off: nothing will log it.
+    ContactNotLogged(Box<QsoRecord>),
     /// A contact was written to the logbook (persisted).
     Logged(Box<QsoRecord>),
     /// A contact could NOT be written to the logbook; it is not logged.

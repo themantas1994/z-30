@@ -366,7 +366,16 @@ impl Sequencer {
                     self.set(QsoState::Idle);
                 }
                 (QsoState::SendingRr73(_), Extra::SeventyThree) => {
+                    // Both reports were received and they have signed, whatever became of our RR73
+                    // (cut short here, it may still have been decoded there).
+                    notes.push(QsoNote::Complete(Box::new(self.record(slot))));
                     self.set(QsoState::Idle);
+                }
+                // A repeat: with no SNR estimate the first time there was no report to send.
+                (QsoState::SendingReport(_), Extra::Grid(_)) | (QsoState::SendingRogerReport(_), Extra::Report(_))
+                    if self.dx.rst_sent.is_none() =>
+                {
+                    self.dx.rst_sent = report_for(d.snr_db);
                 }
                 _ => {} // the wrong type for this state: repeat our message, do not advance
             }
