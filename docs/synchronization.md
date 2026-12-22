@@ -100,7 +100,9 @@ with a reason (`BeforeEpoch`, `Overwritten`, `ClockUnlocked`, `DecoderBusy`, `De
 It is never dropped silently.
 
 **System-clock steps.** A small correction (a slew, or a step of a second or two, as NTP makes)
-is absorbed: at most a new clock epoch and the one slot straddling it missed. A step that puts
+is absorbed by the receiver: at most a new clock epoch and the one slot straddling it missed. While
+the transmitter is keyed the limit is 0.5 s: a larger step releases PTT at once and disarms
+([safety.md](safety.md#how-a-transmission-ends)). A step that puts
 the clock more than one slot before or after the slot the scheduler is waiting for re-seats the
 scheduler on the slot the clock now reports and says so: `SlotEvent::ClockStepped
 { from, to }`, shown by the GUI and by `z30 --receive` as `Event::ClockStepped`. A step also
