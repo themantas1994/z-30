@@ -319,25 +319,34 @@ fn utc_now() -> f64 {
     z30_io::wallclock::system_utc()
 }
 
+/// Whether a request to close the window is refused: the operator has not been warned yet, and the
+/// PTT line is not known to be released (`None`: no runtime, which means the last shutdown did not
+/// confirm the release).
+fn close_must_wait(warned: bool, state: Option<PttState>) -> bool {
+    !warned && state != Some(PttState::Released)
+}
+
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let t0 = Instant::now();
-        let ctx = ui.ctx().clone();
+    /// Runs before every `ui`, and alone while the window is hidden: a minimised window used to
+    /// lose faults, and closed at once with PTT keyed.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain();
         // Closing the window stops the runtime and its PTT retries. While the line is keyed or a
         // release is unconfirmed, the first close is refused with a warning; a second one exits
         // (post-remediation review M-2).
+        let state = self.rt.as_ref().map(|rt| rt.ptt_state());
         // The warning is for this episode only: once the line is released again, a later close
         // while keyed or pending is warned about again (transmit-safety audit D-5).
-        if self.close_warned && self.rt.as_ref().is_some_and(|rt| rt.ptt_state() == PttState::Released) {
+        if state == Some(PttState::Released) {
             self.close_warned = false;
         }
-        // No runtime means the last shutdown did not confirm the release (see below).
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.close_warned
-            && self.rt.as_ref().is_none_or(|rt| rt.ptt_state() != PttState::Released)
-        {
+        if ctx.input(|i| i.viewport().close_requested()) && close_must_wait(self.close_warned, state) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // The warning is in the window: show it. Wayland lets no application restore or focus
+            // its own window, so there the taskbar entry asks for attention instead.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
             self.close_warned = true;
             // With no runtime there may be nothing left retrying: saying closing "stops z-30
             // retrying" would claim a protection that may not exist (CTO re-review N-7).
@@ -346,8 +355,15 @@ impl eframe::App for App {
             } else {
                 "z-30 has stopped and the PTT release was NOT confirmed: the radio may still be keyed. Check it; close again to exit."
             };
+            eprintln!("{text}");
             self.messages.push((text.into(), Color32::RED));
         }
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let t0 = Instant::now();
+        let ctx = ui.ctx().clone();
         let Some(snap) = self.snapshot() else {
             // No runtime: only after a shutdown that did not confirm the PTT release, when
             // `apply_settings` will not start a new one over a line that may be stuck. Returning
@@ -902,6 +918,13 @@ mod tests {
         let mut c = Config::default();
         c.station.configured_tx_power_w = w;
         c
+    }
+
+    #[test]
+    fn a_close_waits_once_unless_the_ptt_is_known_to_be_released() {
+        let states = [None, Some(PttState::Keyed), Some(PttState::ReleasePending), Some(PttState::Released)];
+        assert_eq!(states.map(|s| close_must_wait(false, s)), [true, true, true, false]);
+        assert_eq!(states.map(|s| close_must_wait(true, s)), [false; 4]);
     }
 
     #[test]

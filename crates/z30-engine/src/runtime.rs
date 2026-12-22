@@ -593,6 +593,15 @@ impl RigPollSchedule {
     }
 }
 
+/// Queues an event for the user interface. When nobody has read the queue the oldest is dropped:
+/// the newest can be a fault, or a contact that was not logged.
+fn queue_event(tx: &Sender<Event>, rx: &Receiver<Event>, mut e: Event) {
+    while let Err(TrySendError::Full(back)) = tx.try_send(e) {
+        let _ = rx.try_recv();
+        e = back;
+    }
+}
+
 /// Starts the runtime.
 pub fn start(config: Config, parts: RuntimeParts) -> RuntimeHandle {
     let stop = Arc::new(AtomicBool::new(false));
@@ -785,7 +794,7 @@ pub fn start(config: Config, parts: RuntimeParts) -> RuntimeHandle {
     // "Logged" only after the logbook said it was written (F-16, F-20).
     {
         let mut log = parts.log;
-        let ev_tx = ev_tx.clone();
+        let (ev_tx, ev_rx) = (ev_tx.clone(), ev_rx.clone());
         threads.push(
             std::thread::Builder::new()
                 .name("z30-log".into())
@@ -795,9 +804,7 @@ pub fn start(config: Config, parts: RuntimeParts) -> RuntimeHandle {
                             Ok(()) => Event::Logged(rec),
                             Err(error) => Event::LogFailed { call: rec.call.clone(), error },
                         };
-                        // Not dropped when the queue is momentarily full: a lost "not logged" is
-                        // a contact the operator believes is in the book.
-                        let _ = ev_tx.send_timeout(ev, Duration::from_secs(2));
+                        queue_event(&ev_tx, &ev_rx, ev);
                     }
                 })
                 .expect("spawn log"),
@@ -825,6 +832,7 @@ pub fn start(config: Config, parts: RuntimeParts) -> RuntimeHandle {
             clock_ref: None,
         };
         let (stop, snapshot, wall, rx_cfg) = (stop.clone(), snapshot.clone(), parts.wall.clone(), rx_cfg.clone());
+        let ev_rx = ev_rx.clone();
         threads.push(
             std::thread::Builder::new()
                 .name("z30-control".into())
@@ -867,13 +875,11 @@ pub fn start(config: Config, parts: RuntimeParts) -> RuntimeHandle {
                         for e in control.engine.take_events() {
                             if let Event::ContactComplete(rec) = &e {
                                 if let Err(err) = log_tx.try_send(rec.clone()) {
-                                    let _ = ev_tx.try_send(Event::LogFailed {
-                                        call: rec.call.clone(),
-                                        error: format!("the logbook writer is not keeping up: {err}"),
-                                    });
+                                    let error = format!("the logbook writer is not keeping up: {err}");
+                                    queue_event(&ev_tx, &ev_rx, Event::LogFailed { call: rec.call.clone(), error });
                                 }
                             }
-                            let _ = ev_tx.try_send(e);
+                            queue_event(&ev_tx, &ev_rx, e);
                         }
                         let now_ms = control.now_ms();
                         if dirty || now_ms.saturating_sub(last_publish) >= 250 {
