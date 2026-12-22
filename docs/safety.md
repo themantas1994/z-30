@@ -239,8 +239,8 @@ Two things beyond the gate's own check:
 
 Every transmission ends with one outcome (`api::TxOutcome`, reported as
 `Event::TxFinished { slot, outcome }`): `Complete`, `Partial` (the device had not played the whole
-frame when its time ran out), `Aborted` (halted, disarmed, reconfigured, too late to start, or
-stopped by the radio's readback), `Failed` (the key or the audio output failed) or
+frame when its time ran out), `Aborted` (halted, disarmed, reconfigured, too late to start,
+released early, or stopped by the radio's readback), `Failed` (the key or the audio output failed) or
 `WatchdogAborted`. **Only `Complete` advances the QSO or logs a contact**
 (`gate_contract.rs::f17_only_a_complete_closing_frame_completes_and_logs_the_contact`). Before the
 2026-09-28 audit's remediation a key that took 300 ms cut the end of the frame and still reported
@@ -252,6 +252,12 @@ it completed, so an incomplete 73/RR73 could be logged (F-17).
   not start within 0.5 s of its time (`MAX_START_LATENESS_SEC`) is not started and the
   transmission is `Aborted` (`rt_a_key_too_slow_for_the_slot_abandons_it_without_audio`,
   `rt_a_stalled_control_loop_does_not_key_late`).
+- A frame whose PTT was released by anything but the timeline is `Aborted` at once, with its audio
+  stopped, a `TxFault` and the station disarmed; if the release came before the audio, nothing is
+  played. The panic hook releases every line on any panic, a decoder panic that costs only its
+  slot included, and such a frame used to be reported `Complete`, advance the QSO and be logged
+  (`tx_truth.rs::a_frame_whose_ptt_the_panic_hook_released_is_not_complete`,
+  `a_ptt_released_before_the_audio_starts_plays_nothing`).
 - CAT PTT connects to `rigctld` when the line is created, not at the first key, so a `rigctld`
   that is not running is a transmit problem reported at start-up rather than a failed key
   mid-slot (`rigctld::tests::f17_the_cat_ptt_connection_is_open_before_the_first_key`).

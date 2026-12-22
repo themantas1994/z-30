@@ -975,6 +975,15 @@ impl Control {
         }
     }
 
+    /// The timeline believes the line is keyed and something else released it: the panic hook
+    /// releases every line on any panic, a caught decoder panic included. What went out is not
+    /// the frame, so it neither advances the contact nor is followed by another.
+    fn released_early(&mut self) {
+        let why = "PTT was released during the transmission";
+        self.finish(TxOutcome::Aborted(why.into()));
+        self.engine.tx_fault(why.into());
+    }
+
     fn release_failed(&mut self, why: &str) {
         self.release_unconfirmed = true;
         self.release_failures_reported = self.ptt.release_failures();
@@ -1020,6 +1029,12 @@ impl Control {
                 self.finish(TxOutcome::WatchdogAborted);
             }
             self.engine.tx_fault("the PTT watchdog released the transmitter at the transmit time limit".into());
+            dirty = true;
+        }
+        // The state is read first: HALT raises its flag, and the watchdog its own, before either
+        // releases, so a release of theirs seen here is left to the code that reports it.
+        if self.txs.keyed() && self.ptt.state() == PttState::Released && !self.halt.load(Ordering::SeqCst) && !self.ptt.watchdog_fired() {
+            self.released_early();
             dirty = true;
         }
         match self.output.failure() {
@@ -1131,7 +1146,12 @@ impl Control {
                 }
             }
             TxAction::StartAudio => {
+                let keyed = self.ptt.state() == PttState::Keyed;
                 if self.halt.load(Ordering::SeqCst) {
+                    return;
+                }
+                if !keyed {
+                    self.released_early();
                     return;
                 }
                 if let Some(a) = self.audio.take() {
@@ -1144,6 +1164,14 @@ impl Control {
                 }
             }
             TxAction::Unkey { outcome } => {
+                let keyed = self.ptt.state() == PttState::Keyed;
+                if self.halt.load(Ordering::SeqCst) {
+                    return; // `check_halt` ends it as halted
+                }
+                if outcome == TxOutcome::Complete && !keyed && !self.ptt.watchdog_fired() {
+                    self.released_early();
+                    return;
+                }
                 let outcome = if self.ptt.watchdog_fired() {
                     TxOutcome::WatchdogAborted
                 } else {
