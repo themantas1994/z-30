@@ -198,16 +198,14 @@ impl Logbook {
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
-    /// Whether a contact with this callsign, start time and dial frequency (both absent counts
-    /// as the same) is already logged.
-    pub fn contains_contact(&self, call: &str, start_utc: f64, dial_hz: Option<f64>) -> Result<bool, String> {
+    /// Whether a contact with this callsign and start time is already logged. The frequency is not
+    /// compared: ADIF carries the transmitted one and the logbook the dial, and a station cannot
+    /// start two contacts with the same call in the same second.
+    pub fn contains_contact(&self, call: &str, start_utc: f64) -> Result<bool, String> {
         self.db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM qso WHERE call = ?1 AND abs(start_utc - ?2) < 0.5
-                   AND ((dial_hz IS NULL AND ?3 IS NULL) OR abs(dial_hz - ?3) < 1.0))",
-                params![call, start_utc, dial_hz],
-                |row| row.get::<_, bool>(0),
-            )
+            .query_row("SELECT EXISTS(SELECT 1 FROM qso WHERE call = ?1 AND abs(start_utc - ?2) < 0.5)", params![call, start_utc], |row| {
+                row.get::<_, bool>(0)
+            })
             .map_err(|e| e.to_string())
     }
 
@@ -344,12 +342,15 @@ pub fn parse_adif(text: &str) -> Vec<std::collections::HashMap<String, String>> 
         None => return records,
     };
     let mut cur = std::collections::HashMap::new();
+    // Bytes, not `str` slices: many programs count characters in a length, which leaves the scan
+    // inside a multi-byte character.
     let b = body.as_bytes();
+    let find = |from: usize, c: u8| b[from..].iter().position(|&x| x == c);
     let mut i = 0;
-    while let Some(off) = body[i..].find('<') {
+    while let Some(off) = find(i, b'<') {
         let start = i + off + 1;
-        let Some(end_off) = body[start..].find('>') else { break };
-        let tag = &body[start..start + end_off];
+        let Some(end_off) = find(start, b'>') else { break };
+        let tag = String::from_utf8_lossy(&b[start..start + end_off]);
         i = start + end_off + 1;
         let mut parts = tag.split(':');
         let name = parts.next().unwrap_or("").to_ascii_uppercase();
@@ -358,7 +359,7 @@ pub fn parse_adif(text: &str) -> Vec<std::collections::HashMap<String, String>> 
             continue;
         }
         let Some(len) = parts.next().and_then(|l| l.parse::<usize>().ok()) else { continue };
-        let end = (i + len).min(b.len());
+        let end = i.saturating_add(len).min(b.len());
         // ADIF lengths are in bytes; the value may not be valid UTF-8 at arbitrary cuts.
         let value = String::from_utf8_lossy(&b[i..end]).into_owned();
         cur.insert(name, value);

@@ -215,7 +215,7 @@ pub fn migrate_config(dir: &Path) -> (Config, Report) {
         Some("AA00aa") | Some("AA00") => rep.fields.push(Outcome::Skipped("grid".into(), "the wizard's placeholder AA00aa".into())),
         Some(g) => {
             cfg.station.grid = g.to_string();
-            let square = z30_protocol::codec::Grid4::new(&g[..g.len().min(4)]);
+            let square = z30_protocol::codec::Grid4::new(&g.chars().take(4).collect::<String>());
             if square.as_ref().map(|s| s.v1_code().is_none()).unwrap_or(true) {
                 rep.fields.push(Outcome::Changed(
                     "grid".into(),
@@ -288,7 +288,10 @@ pub fn migrate_config(dir: &Path) -> (Config, Report) {
         cfg.operating.auto_sequence = v;
     }
     if let Some(v) = web.get("watchdogCycles").and_then(|v| v.as_u64()) {
-        cfg.operating.watchdog_cycles = v as u32;
+        match u32::try_from(v) {
+            Ok(n) => cfg.operating.watchdog_cycles = n,
+            Err(_) => rep.fields.push(Outcome::Skipped("watchdog cycles".into(), format!("{v} is out of range"))),
+        }
     }
     if let Some(v) = web.get("apDecodeEnabled").and_then(|v| v.as_bool()) {
         cfg.receiver.ap_enabled = v;
@@ -300,7 +303,12 @@ pub fn migrate_config(dir: &Path) -> (Config, Report) {
     let cat_enabled = web.get("catEnabled").and_then(|v| v.as_bool()).unwrap_or(cat_method == Some("Hamlib"));
     if cat_method == Some("Hamlib") && cat_enabled {
         cfg.rig.rigctld_host = str_of(&web, "hamlibHost").or_else(|| str_of(&tk, "net_cat_host")).unwrap_or("127.0.0.1").to_string();
-        cfg.rig.rigctld_port = web.get("hamlibPort").or_else(|| tk.get("net_cat_port")).and_then(|v| v.as_u64()).unwrap_or(4532) as u16;
+        if let Some(p) = web.get("hamlibPort").or_else(|| tk.get("net_cat_port")).and_then(|v| v.as_u64()) {
+            match u16::try_from(p) {
+                Ok(p) => cfg.rig.rigctld_port = p,
+                Err(_) => rep.fields.push(Outcome::Skipped("rigctld port".into(), format!("{p} is not a port number"))),
+            }
+        }
         rep.fields.push(Outcome::Migrated(format!("rigctld = {}:{}", cfg.rig.rigctld_host, cfg.rig.rigctld_port)));
     } else if cat_method == Some("Direct Serial") {
         rep.fields.push(Outcome::Skipped(
@@ -572,10 +580,22 @@ pub fn migrate_logbook(dir: &Path, book: &mut Logbook, rep: &mut Report) {
 /// legacy z-30 app exported (`PROGRAMID` z-30) gets that app's default rules: its exporter
 /// wrote 14.076 MHz for an entry with no frequency, and its entries may have come from its ADIF
 /// importer's -15 defaults or, when the comment carries the auto-logger's note, its auto-logger.
+///
+/// Only contacts made in this mode are imported: the logbook holds nothing else, and exports every
+/// record as one. A record that names no mode is taken as one.
 pub fn import_adif(text: &str, book: &mut Logbook, rep: &mut Report) {
     let header = text.find("<EOH>").or_else(|| text.find("<eoh>")).map_or("", |i| &text[..i]);
     let legacy_export = header.to_ascii_lowercase().contains("<programid:4>z-30");
     for f in parse_adif(text) {
+        if let Some(mode) = f.get("MODE").map(|m| m.trim()) {
+            let z30 = f.contains_key("APP_Z30_MODE") || f.get("SUBMODE").is_some_and(|s| s.trim().eq_ignore_ascii_case("Z30"));
+            if !(mode.eq_ignore_ascii_case("MFSK") && z30) {
+                let call = f.get("CALL").map_or("(no call)", |c| c.as_str());
+                rep.log_skipped.push(format!("{call}: mode {mode} is not z-30"));
+                continue;
+            }
+        }
+        let comment = f.get("COMMENT").cloned().unwrap_or_default();
         let e = serde_json::json!({
             "id": if legacy_export { "import-legacy-export" } else { "" },
             "notes": f.get("COMMENT"),
@@ -584,16 +604,19 @@ pub fn import_adif(text: &str, book: &mut Logbook, rep: &mut Report) {
             "freqMhz": f.get("FREQ").and_then(|s| s.parse::<f64>().ok()), "band": f.get("BAND"),
             "myCall": f.get("STATION_CALLSIGN"), "myGrid": f.get("MY_GRIDSQUARE"),
         });
-        if let Some(r) = legacy_record(&e, rep) {
+        if let Some(mut r) = legacy_record(&e, rep) {
+            if !legacy_export && !comment.starts_with(LEGACY_AUTOLOG_NOTE) {
+                r.comment = comment;
+            }
             insert_once(book, &r, rep);
         }
     }
 }
 
-/// Inserts a legacy record unless an identical contact (call, start time, frequency) is already
+/// Inserts a legacy record unless the same contact (call and start time) is already
 /// in the book, so running the migration twice imports nothing the second time.
 fn insert_once(book: &mut Logbook, r: &QsoRecord, rep: &mut Report) {
-    match book.contains_contact(&r.call, r.start_utc, r.dial_hz.as_ref().map(|d| d.value)) {
+    match book.contains_contact(&r.call, r.start_utc) {
         Ok(true) => rep.log_already_present += 1,
         Ok(false) => match book.insert(r) {
             Ok(_) => rep.log_imported += 1,
