@@ -119,6 +119,9 @@ pub const MAX_KEY_LATENESS_SEC: f64 = 0.5;
 /// abandoned. Up to this, the whole frame is still played (its end is set from the actual start,
 /// so nothing is cut), arriving this much late in the receivers' +-1.5 s DT search.
 pub const MAX_START_LATENESS_SEC: f64 = 0.5;
+/// UTC moving this much more or less than the monotonic clock since the key is a step of the
+/// system clock, and ends the transmission: the end of the frame is timed on UTC.
+pub const MAX_TX_CLOCK_STEP_SEC: f64 = 0.5;
 /// Shortest rig poll interval honoured, ms: `poll_interval_ms` below this is raised to it.
 pub const MIN_POLL_INTERVAL_MS: u64 = 250;
 /// Longest rig poll interval honoured, ms: `poll_interval_ms` above this is lowered to it. A
@@ -819,6 +822,7 @@ pub fn start(config: Config, parts: RuntimeParts) -> RuntimeHandle {
             release_failures_reported: 0,
             output_failed: false,
             last_recovery_ms: 0,
+            clock_ref: None,
         };
         let (stop, snapshot, wall, rx_cfg) = (stop.clone(), snapshot.clone(), parts.wall.clone(), rx_cfg.clone());
         threads.push(
@@ -854,7 +858,8 @@ pub fn start(config: Config, parts: RuntimeParts) -> RuntimeHandle {
                         }
                         dirty |= control.check_halt();
                         dirty |= control.check_hardware();
-                        let now = wall.utc_now();
+                        let (before_ms, now, after_ms) = (control.now_ms(), wall.utc_now(), control.now_ms());
+                        dirty |= control.check_clock(now, before_ms, after_ms);
                         for action in control.txs.tick(now) {
                             control.act(action);
                             dirty = true;
@@ -918,6 +923,9 @@ struct Control {
     release_failures_reported: u64,
     output_failed: bool,
     last_recovery_ms: u64,
+    /// UTC, and the monotonic ms read just before and just after it, at the last loop pass before
+    /// the line was keyed.
+    clock_ref: Option<(f64, u64, u64)>,
 }
 
 impl Control {
@@ -981,7 +989,13 @@ impl Control {
     fn released_early(&mut self) {
         let why = "PTT was released during the transmission";
         self.finish(TxOutcome::Aborted(why.into()));
-        self.engine.tx_fault(why.into());
+        self.disarm(why.into());
+    }
+
+    /// Disarms the sequencer and a pending Tune (which `tx_fault` alone leaves armed), and says why.
+    fn disarm(&mut self, why: String) {
+        self.engine.apply(Command::HaltTx, self.mono.now_ms());
+        self.engine.tx_fault(why);
     }
 
     fn release_failed(&mut self, why: &str) {
@@ -1068,6 +1082,26 @@ impl Control {
             _ => {}
         }
         dirty
+    }
+
+    /// Ends a keyed transmission when the system clock steps. A step back held the line keyed with
+    /// the audio finished until the watchdog; the receive side reports only steps of more than a
+    /// slot. The monotonic clock is read on both sides of UTC, so a pause between the readings is
+    /// not taken for a step.
+    fn check_clock(&mut self, utc: f64, before_ms: u64, after_ms: u64) -> bool {
+        if !self.txs.keyed() {
+            self.clock_ref = Some((utc, before_ms, after_ms));
+            return false;
+        }
+        let Some((ref_utc, ref_before, ref_after)) = self.clock_ref else { return false };
+        let least = before_ms.saturating_sub(ref_after) as f64 / 1000.0 - MAX_TX_CLOCK_STEP_SEC;
+        let most = after_ms.saturating_sub(ref_before) as f64 / 1000.0 + MAX_TX_CLOCK_STEP_SEC;
+        if (least..=most).contains(&(utc - ref_utc)) {
+            return false;
+        }
+        self.abort("the system clock stepped");
+        self.disarm("transmission stopped: the system clock stepped; check the clock, then arm again".into());
+        true
     }
 
     fn on_internal(&mut self, m: Internal, rx_cfg: &ArcSwap<RxConfig>) {

@@ -258,6 +258,12 @@ it completed, so an incomplete 73/RR73 could be logged (F-17).
   slot included, and such a frame used to be reported `Complete`, advance the QSO and be logged
   (`tx_truth.rs::a_frame_whose_ptt_the_panic_hook_released_is_not_complete`,
   `a_ptt_released_before_the_audio_starts_plays_nothing`).
+- A step of the system clock ends a keyed transmission at once: UTC that has moved more than 0.5 s
+  further or less than the monotonic clock since the key (`MAX_TX_CLOCK_STEP_SEC`) releases PTT,
+  `Aborted`, and disarms. The end of the frame is timed on UTC, so a step back used to hold the
+  radio keyed with no audio until the 40 s watchdog
+  (`tx_truth.rs::a_clock_step_back_during_a_frame_releases_the_ptt_at_once`, `…_forward_…`; a slow
+  correction does not end it, `a_slow_clock_correction_during_a_frame_leaves_it_complete`).
 - CAT PTT connects to `rigctld` when the line is created, not at the first key, so a `rigctld`
   that is not running is a transmit problem reported at start-up rather than a failed key
   mid-slot (`rigctld::tests::f17_the_cat_ptt_connection_is_open_before_the_first_key`).

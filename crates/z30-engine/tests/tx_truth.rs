@@ -32,6 +32,9 @@ impl Time {
     fn advance_to(&self, utc: f64) {
         self.0.fetch_max(((utc - slot_start(SLOT) + 5.0) * 1000.0).round() as u64, Ordering::SeqCst);
     }
+    fn step_utc_ms(&self, ms: i64) {
+        self.1.fetch_add(ms, Ordering::SeqCst);
+    }
 }
 impl MonotonicClock for Time {
     fn now_ms(&self) -> u64 {
@@ -168,6 +171,9 @@ impl Station {
         st.wait("the audio", |s| s.out.plays.load(Ordering::SeqCst) == 1);
         st.time.advance_to(slot_start(SLOT) + 5.0);
         st.settle();
+        // Asked for during the frame, so it is pending when the frame ends: disarming covers it.
+        st.rt().commands.send(Command::Tune).unwrap();
+        st.settle();
         assert!(st.line.hw.load(Ordering::SeqCst) && st.outcome().is_none(), "{:?}", st.events);
         st
     }
@@ -212,9 +218,11 @@ impl Station {
         assert!(self.out.current.lock().unwrap().is_none(), "the audio is still playing");
         assert!(!self.line.hw.load(Ordering::SeqCst), "still keyed");
         let stepped = self.time.1.load(Ordering::SeqCst) as f64 / 1000.0;
-        for t in [-0.55, -PTT_LEAD_SEC, 0.1] {
-            self.time.advance_to(slot_start(SLOT + 2) + t - stepped);
-            self.settle();
+        for slot in [SLOT + 1, SLOT + 2] {
+            for t in [-0.55, -PTT_LEAD_SEC, 0.1] {
+                self.time.advance_to(slot_start(slot) + t - stepped);
+                self.settle();
+            }
         }
         assert_eq!(self.line.keys.load(Ordering::SeqCst), 1, "keyed again without being armed");
     }
@@ -245,4 +253,35 @@ fn a_ptt_released_before_the_audio_starts_plays_nothing() {
     st.time.advance_to(slot_start(SLOT));
     st.assert_aborted_and_disarmed("PTT was released during the transmission");
     assert_eq!(st.out.plays.load(Ordering::SeqCst), 0, "audio with the transmitter released");
+}
+
+/// The end of the frame is timed on UTC, so a step back held the line keyed with no audio until
+/// the 40 s watchdog, and only a step of more than a slot was noticed at all.
+#[test]
+fn a_clock_step_back_during_a_frame_releases_the_ptt_at_once() {
+    let mut st = Station::five_seconds_in();
+    st.time.step_utc_ms(-12_000);
+    st.assert_aborted_and_disarmed("clock stepped");
+}
+
+#[test]
+fn a_clock_step_forward_during_a_frame_releases_the_ptt_at_once() {
+    let mut st = Station::five_seconds_in();
+    st.time.step_utc_ms(12_000);
+    st.assert_aborted_and_disarmed("clock stepped");
+}
+
+/// NTP slewing the clock during a frame is not a step.
+#[test]
+fn a_slow_clock_correction_during_a_frame_leaves_it_complete() {
+    let mut st = Station::five_seconds_in();
+    for i in 1..=8 {
+        st.time.step_utc_ms(50);
+        st.time.advance_to(slot_start(SLOT) + 5.0 + 2.0 * i as f64);
+        st.settle();
+        assert!(st.outcome().is_none() && st.line.hw.load(Ordering::SeqCst), "{:?}", st.events);
+    }
+    st.time.advance_to(slot_start(SLOT) + 24.2);
+    st.wait("the outcome", |s| s.outcome().is_some());
+    assert_eq!(st.outcome(), Some(TxOutcome::Complete));
 }
