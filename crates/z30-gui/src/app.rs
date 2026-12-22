@@ -453,6 +453,7 @@ impl eframe::App for App {
                     ui.label(format!("level {l:.0} dBFS"));
                 }
                 ui.label(format!("overruns {}", a.overruns));
+                ui.label(format!("xruns {}", a.xruns));
                 ui.label(match a.drift_ppm {
                     Some(p) => format!("sound-card clock {p:+.0} ppm"),
                     None => "sound-card clock: measuring".into(),

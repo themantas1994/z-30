@@ -57,6 +57,8 @@ pub struct InputCounters {
     pub overruns: Arc<AtomicU64>,
     /// Callbacks received.
     pub callbacks: Arc<AtomicU64>,
+    /// Glitches (`Xrun`) the device reported; the stream carried on.
+    pub xruns: Arc<AtomicU64>,
 }
 
 /// Builds the callback state and its consumer for `rate` Hz and `channels` channels.
@@ -131,12 +133,15 @@ impl InputRings {
 
 /// A capture device.
 pub struct CpalInput {
-    _stream: cpal::Stream,
+    /// None only between dropping a dead stream and opening the next.
+    _stream: Option<cpal::Stream>,
     rings: InputRings,
     rate: u32,
     failed: Arc<AtomicBool>,
     /// Counters.
     pub counters: InputCounters,
+    /// The configured name (None = system default), for `recover`.
+    wanted: Option<String>,
     name: String,
 }
 
@@ -197,6 +202,14 @@ pub fn resolve_device_name(input: bool, wanted: Option<&str>) -> Result<String, 
     find_device(input, wanted).map(|(_, name)| name)
 }
 
+/// Whether an error on the input stream means it must be reopened. An `Xrun` does not: cpal
+/// reports the glitch and keeps the stream running, and taking it for a dead device ended
+/// reception for good. On the output every error is fatal, xruns included: a gap in transmitted
+/// audio is a key click.
+pub fn input_error_is_fatal(kind: cpal::ErrorKind) -> bool {
+    kind != cpal::ErrorKind::Xrun
+}
+
 impl CpalInput {
     /// Opens `device` (substring match; None = default) at its default rate, f32 samples.
     pub fn open(device: Option<&str>) -> Result<Self, String> {
@@ -207,7 +220,7 @@ impl CpalInput {
         let config: cpal::StreamConfig = supported.into();
         let (mut state, rings, counters) = input_rings(rate, channels);
         let failed = Arc::new(AtomicBool::new(false));
-        let f2 = failed.clone();
+        let (f2, xruns) = (failed.clone(), counters.xruns.clone());
         let stream = dev
             .build_input_stream::<f32, _, _>(
                 config,
@@ -216,12 +229,18 @@ impl CpalInput {
                     let latency = ts.callback.duration_since(ts.capture).as_secs_f64();
                     state.on_data(data, utc_now() - latency);
                 },
-                move |_err| f2.store(true, Ordering::SeqCst),
+                move |err| {
+                    if input_error_is_fatal(err.kind()) {
+                        f2.store(true, Ordering::SeqCst);
+                    } else {
+                        xruns.fetch_add(1, Ordering::Relaxed);
+                    }
+                },
                 None,
             )
             .map_err(|e| format!("cannot open input (f32 at {rate} Hz): {e}"))?;
         stream.play().map_err(|e| e.to_string())?;
-        Ok(CpalInput { _stream: stream, rings, rate, failed, counters, name })
+        Ok(CpalInput { _stream: Some(stream), rings, rate, failed, counters, wanted: device.map(str::to_string), name })
     }
 
     /// The device actually opened (for diagnostics).
@@ -249,6 +268,28 @@ impl AudioInput for CpalInput {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn recover(&mut self) -> Result<(), String> {
+        // The dead stream goes first: an exclusive device answers "busy" while it is open.
+        self._stream = None;
+        let fresh = CpalInput::open(self.wanted.as_deref())?;
+        if fresh.rate != self.rate {
+            // The receive pipeline resamples from the old rate.
+            return Err(format!("the input reopened at {} Hz, not {} Hz; restart the station", fresh.rate, self.rate));
+        }
+        if self.wanted.is_none() && fresh.name != self.name {
+            // The radio's interface was the system default and is gone: the new default is some
+            // other device (a laptop microphone), and reception would stay on it for good.
+            return Err(format!("the default input is now \"{}\", not \"{}\"", fresh.name, self.name));
+        }
+        fresh.counters.xruns.fetch_add(self.xruns(), Ordering::Relaxed);
+        *self = fresh;
+        Ok(())
+    }
+
+    fn xruns(&self) -> u64 {
+        self.counters.xruns.load(Ordering::Relaxed)
     }
 }
 
@@ -328,7 +369,8 @@ impl OutputCallbackState {
 
 /// A playback device.
 pub struct CpalOutput {
-    _stream: cpal::Stream,
+    /// None only between dropping a dead stream and opening the next.
+    _stream: Option<cpal::Stream>,
     producer: rtrb::Producer<f32>,
     shared: Arc<OutputShared>,
     rate: u32,
@@ -360,7 +402,7 @@ impl CpalOutput {
             )
             .map_err(|e| format!("cannot open output (f32 at {rate} Hz): {e}"))?;
         stream.play().map_err(|e| e.to_string())?;
-        Ok(CpalOutput { _stream: stream, producer, shared, rate, wanted: device.map(str::to_string), name })
+        Ok(CpalOutput { _stream: Some(stream), producer, shared, rate, wanted: device.map(str::to_string), name })
     }
 
     /// The device actually opened (for diagnostics).
@@ -400,6 +442,8 @@ impl AudioOutput for CpalOutput {
     }
 
     fn recover(&mut self) -> Result<(), String> {
+        // The dead stream goes first: an exclusive device answers "busy" while it is open.
+        self._stream = None;
         let fresh = CpalOutput::open(self.wanted.as_deref())?;
         if fresh.rate != self.rate {
             // The runtime synthesised for the old rate; a different rate is a different device.
@@ -435,6 +479,15 @@ mod tests {
         let twins: Vec<String> = ["USB Audio CODEC", "USB Audio CODEC", "Built-in Audio"].map(String::from).to_vec();
         let e = select_device(&twins, "usb audio codec").unwrap_err();
         assert!(e.contains("matches 2"), "{e}");
+    }
+
+    #[test]
+    fn only_an_xrun_leaves_the_input_running() {
+        use cpal::ErrorKind::*;
+        assert!(!input_error_is_fatal(Xrun));
+        for kind in [DeviceNotAvailable, StreamInvalidated, DeviceChanged, BackendError] {
+            assert!(input_error_is_fatal(kind), "{kind:?}");
+        }
     }
 
     #[test]

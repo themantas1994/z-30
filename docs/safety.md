@@ -264,7 +264,9 @@ A device error on the audio output is recorded and surfaced. It used to be disca
 output keyed the radio with no audio every slot (F-19). If it happens while keyed, the runtime
 stops the output, releases PTT, ends the transmission `Failed` and raises a `TxFault`. While the
 output is failed, transmission is refused (`HardwareUnavailable`); the runtime tries to reopen it
-every 5 s while idle (`OUTPUT_RECOVERY_INTERVAL_MS`). A `play` that fails flushes whatever part of
+every 5 s while idle (`OUTPUT_RECOVERY_INTERVAL_MS`), closing the dead stream before it opens the
+new one. Every output error counts, an `Xrun` included: a gap in transmitted audio is a key click.
+A `play` that fails flushes whatever part of
 the frame was queued rather than leaving it to play unkeyed
 (`tx_runtime.rs::rt_an_output_failure_while_keyed_stops_releases_refuses_and_recovers`,
 `rt_a_failed_play_flushes_the_partial_frame_and_releases`). The playback callback is under the
