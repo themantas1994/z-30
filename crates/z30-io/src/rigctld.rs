@@ -11,7 +11,7 @@
 //! not text or carries control characters is an error, never a reply.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 use z30_engine::ptt::{PttAck, PttError, PttLine};
 use z30_engine::rig::Reading;
@@ -70,6 +70,19 @@ fn read_reply_line(r: &mut impl BufRead) -> Result<String, String> {
     Ok(line.trim().to_string())
 }
 
+/// The first of `addrs` that accepts, each given an equal share of `total`: a CAT release that has
+/// to reconnect still ends within the one timeout.
+fn connect_any(addrs: &[SocketAddr], total: Duration) -> Result<TcpStream, String> {
+    let mut failed = Vec::new();
+    for a in addrs {
+        match TcpStream::connect_timeout(a, total / addrs.len() as u32) {
+            Ok(s) => return Ok(s),
+            Err(e) => failed.push(format!("{a}: {e}")),
+        }
+    }
+    Err(if failed.is_empty() { "no address for this host".into() } else { failed.join("; ") })
+}
+
 /// A rigctld connection that reconnects on demand.
 pub struct Rigctld {
     addr: String,
@@ -86,8 +99,8 @@ impl Rigctld {
         if self.conn.is_some() {
             return Ok(());
         }
-        let sa = self.addr.to_socket_addrs().map_err(|e| e.to_string())?.next().ok_or("unresolvable rigctld address")?;
-        let s = TcpStream::connect_timeout(&sa, TIMEOUT).map_err(|e| format!("rigctld {}: {e}", self.addr))?;
+        let addrs: Vec<SocketAddr> = self.addr.to_socket_addrs().map_err(|e| e.to_string())?.collect();
+        let s = connect_any(&addrs, TIMEOUT).map_err(|e| format!("rigctld {}: {e}", self.addr))?;
         s.set_read_timeout(Some(TIMEOUT)).map_err(|e| e.to_string())?;
         s.set_write_timeout(Some(TIMEOUT)).map_err(|e| e.to_string())?;
         s.set_nodelay(true).ok();
@@ -220,6 +233,33 @@ mod tests {
             }
         });
         (port, h)
+    }
+
+    /// An address on which nothing listens (a fixed low port: one just given back by the system
+    /// could be handed to another test's listener).
+    fn closed(port: u16) -> SocketAddr {
+        ([127, 0, 0, 1], port).into()
+    }
+
+    #[test]
+    fn every_address_of_the_host_is_tried() {
+        // `localhost` is often ::1 first, with rigctld listening on 127.0.0.1 only.
+        let live = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = live.local_addr().unwrap();
+        assert_eq!(connect_any(&[closed(1), addr], TIMEOUT).unwrap().peer_addr().unwrap(), addr);
+    }
+
+    #[test]
+    fn dead_addresses_fail_within_the_total_and_are_all_named() {
+        // Documentation addresses (RFC 5737): unreachable at once or never answering.
+        let dead: [SocketAddr; 2] = ["192.0.2.1:4532".parse().unwrap(), "192.0.2.2:4532".parse().unwrap()];
+        for addrs in [dead, [closed(1), closed(2)]] {
+            let t = Instant::now();
+            let e = connect_any(&addrs, TIMEOUT).unwrap_err();
+            assert!(t.elapsed() < TIMEOUT + Duration::from_millis(500), "{:?}", t.elapsed());
+            assert!(addrs.iter().all(|a| e.contains(&a.to_string())), "{e}");
+        }
+        assert!(connect_any(&[], TIMEOUT).unwrap_err().contains("no address"));
     }
 
     #[test]
