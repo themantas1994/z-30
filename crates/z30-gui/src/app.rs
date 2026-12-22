@@ -733,7 +733,7 @@ fn settings_ui(ui: &mut egui::Ui, c: &mut Config, devices: &(Vec<String>, Vec<St
         ui.end_row();
         ui.label("");
         let g = c.station.grid.trim();
-        match z30_protocol::codec::Grid4::new(&g[..g.len().min(4)]) {
+        match z30_protocol::codec::Grid4::new(&g.chars().take(4).collect::<String>()) {
             Ok(sq) if sq.v1_code().is_some() => {
                 ui.label(RichText::new(format!("{sq} is in the v1 grid table")).color(Color32::LIGHT_GREEN).small())
             }
@@ -918,6 +918,16 @@ mod tests {
         let mut c = Config::default();
         c.station.configured_tx_power_w = w;
         c
+    }
+
+    #[test]
+    fn typing_a_non_ascii_character_in_the_grid_field_does_not_panic_the_window() {
+        let mut c = Config::default();
+        c.station.grid = "IO9é".into();
+        let shown = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            settings_ui(ui, &mut c, &(vec![], vec![]), &[]);
+        });
+        shown.drop_without_applying_deltas();
     }
 
     #[test]

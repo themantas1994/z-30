@@ -229,7 +229,7 @@ fn run(cli: &Cli, config_path: &Path) -> Result<(), String> {
     if let Some(path) = &cli.import_adif {
         std::fs::create_dir_all(paths::data_dir()).map_err(|e| e.to_string())?;
         let mut book = Logbook::open(&paths::logbook_path())?;
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut rep = z30_io::migrate::Report::default();
         z30_io::migrate::import_adif(&text, &mut book, &mut rep);
         print!("{}", rep.text());

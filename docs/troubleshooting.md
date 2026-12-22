@@ -146,6 +146,18 @@ eframe needs a display and GL: X11 (`libx11`, `libxcursor`, `libxrandr`, `libxi`
 (`libwayland`, `libxkbcommon`), plus `libgl1`. On a headless box, use `z30` (the CLI), which
 needs none of them.
 
+## ADIF import
+
+`z30 --import-adif FILE` ends with a list of what it did.
+
+- **"<call>: mode SSB is not z-30"**: the logbook holds z-30 contacts only, and would export any
+  other as one. Records with no `MODE` are imported.
+- **"already present"**: a contact with the same call and start time is in the logbook. Importing a
+  file twice, or z-30's own export, adds nothing.
+- **"FILE: stream did not contain valid UTF-8"**: the program that wrote the file used another
+  encoding. Convert it first, for example
+  `iconv -f WINDOWS-1252 -t UTF-8 log.adi > log-utf8.adi`.
+
 ## Migration
 
 `z30 --migrate` reads the legacy `station_config.json`, `config.json`, `logbook.json` and
