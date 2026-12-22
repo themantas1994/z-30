@@ -32,6 +32,25 @@ All-or-nothing keeps every sample in the ring stamped, and makes a drop visible 
 a gap in the stamps' frame indices. The pipeline turns that gap into a zero-filled hole and a
 new clock epoch; it is never spliced over.
 
+### Input errors
+
+An `Xrun` that cpal reports on the input is counted (`AudioHealth::xruns`, `xruns` in the status
+bar) and reception carries on: the stream is still running. It starts no clock epoch of its own;
+the clock model restarts by itself when the capture times jump by more than 0.25 s. Audio lost in
+a shorter xrun is therefore not marked as a gap: the slot is decoded as captured. An xrun used to be
+taken for a dead device, which ended reception until the application was restarted.
+`z30 --audio-loopback-test` still ends with an error on an xrun: an interrupted capture measures
+nothing.
+
+Any other input error means the stream is gone (`audio::input_error_is_fatal`). The operator gets
+one event, the status bar shows the input as stopped, and the DSP thread reopens the configured
+device every 5 s (`INPUT_RECOVERY_INTERVAL_MS`), closing the dead stream first because an
+exclusive device answers "busy" while it is open. The new stream counts its samples from 0, which
+the pipeline treats as any other discontinuity; the slots that passed meanwhile are not reported
+as a clock step. A device that comes back at another sample rate is not used, and neither is
+another device that became the system default meanwhile (when no `input_device` is set). The reason
+is an event of its own, repeated only when it changes (`z30-engine/tests/input_recovery.rs`).
+
 `crates/z30-io/tests/callback_alloc.rs` runs that body under a counting global allocator. It
 asserts **zero allocations** across callbacks, and that an overrun is reported as a gap. The
 playback callback's body (`OutputCallbackState::on_data`: honour a flush request, then pop from
@@ -91,7 +110,8 @@ unkeyed.
 A device error on the output stream is recorded and reported (`AudioOutput::failure`) instead of
 being discarded. The runtime stops a transmission in progress, releases PTT, and refuses to
 transmit until the output reopens; it retries every 5 s while idle
-([safety.md](safety.md#audio-output-failure)).
+([safety.md](safety.md#audio-output-failure)). Unlike on the input, this includes an `Xrun`: a gap
+in transmitted audio is a key click.
 
 The transmit timeline is a pure function of UTC (`TxScheduler`):
 

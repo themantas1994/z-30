@@ -108,7 +108,11 @@ pub fn run(cfg: &Config, confirmed: bool, out: Option<&Path>) -> Result<(), Stri
             output.play(audio.clone())?;
             played_at = Some((wall.utc_now(), latency));
         }
-        let Some(block) = input.next_block(Duration::from_millis(5))? else { continue };
+        let block = input.next_block(Duration::from_millis(5))?;
+        if input.xruns() > 0 {
+            return Err("the audio input reported an xrun: the capture was interrupted and proves nothing; run the test again".into());
+        }
+        let Some(block) = block else { continue };
         for ev in pipe.push(&block) {
             match ev {
                 SlotEvent::Ready(job) if job.slot == target => {

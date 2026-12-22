@@ -48,7 +48,7 @@ it released: see [hardware.md](hardware.md#serial-ports-and-devices).
 
 | Check | How |
 | :--- | :--- |
-| Is audio arriving? | The GUI status bar shows whether input is running, its level, overruns, epoch and sound-card drift; the waterfall should show band noise. |
+| Is audio arriving? | The GUI status bar shows whether input is running, its level, overruns, xruns, epoch and sound-card drift; the waterfall should show band noise. |
 | Right device? | `z30 --devices`; set `[audio] input_device` to its full name, or to a part of it that no other device's name contains. `z30 --diagnostics` shows which device is used. |
 | Is the clock right? | Frames must start within ±1.5 s of the slot. Check the status bar or diagnostics clock line; keep the host on NTP. vNext never adjusts the clock itself. |
 | Are slots being decoded? | Missed slots are listed with their reason (below). |
@@ -76,6 +76,13 @@ it released: see [hardware.md](hardware.md#serial-ports-and-devices).
   when no device opens.
 - **Overruns** rising steadily mean the DSP thread is not keeping up, or the machine is
   suspending the process. Each overrun is a gap and a new clock epoch, never silently spliced.
+- **Xruns** are glitches the sound system reported and carried on from. A few are harmless; a
+  steady rise means the machine or the USB bus is overloaded.
+- **"audio input failed"**: the input device was lost (unplugged, or taken by the system). z-30
+  tries to reopen it every 5 s and says "audio input reopened" when it succeeds, or "audio input
+  not reopened" with the reason. A device that returns at another sample rate, or a different
+  system default device, is not used: restart the station. An input that was missing when the
+  application started needs a restart too.
 
 ## Transmit refused
 

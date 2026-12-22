@@ -101,6 +101,8 @@ pub struct AudioHealth {
     pub input_running: bool,
     /// Samples lost (ring overruns), cumulative.
     pub overruns: u64,
+    /// Glitches the device reported and carried on from, cumulative.
+    pub xruns: u64,
     /// Estimated sound-card clock error, ppm.
     pub drift_ppm: Option<f64>,
     /// Audio epoch (increments on each discontinuity).

@@ -40,6 +40,14 @@ pub trait AudioInput: Send {
     fn sample_rate(&self) -> u32;
     /// The next block, waiting at most `timeout`. `Ok(None)` = nothing yet; `Err` = device lost.
     fn next_block(&mut self, timeout: Duration) -> Result<Option<AudioBlock>, String>;
+    /// Reopens the device after `next_block` failed. The new stream's blocks count from 0.
+    fn recover(&mut self) -> Result<(), String> {
+        Err("this input cannot be reopened; restart the station".into())
+    }
+    /// Glitches the device reported and carried on from, cumulative.
+    fn xruns(&self) -> u64 {
+        0
+    }
 }
 
 /// A stop that any thread can call without the output itself (for HALT).
@@ -128,6 +136,8 @@ pub fn clamp_poll_interval_ms(ms: u64) -> u64 {
 }
 /// How often a failed audio output is reopened while idle, ms.
 pub const OUTPUT_RECOVERY_INTERVAL_MS: u64 = 5_000;
+/// How often a failed audio input is reopened, ms.
+pub const INPUT_RECOVERY_INTERVAL_MS: u64 = 5_000;
 
 /// One step of the transmit timeline.
 #[derive(Clone, Debug, PartialEq)]
@@ -535,6 +545,8 @@ enum Internal {
     /// The radio's answer to a set-frequency command.
     DialSet(u64, Result<(), String>),
     Health(AudioHealth),
+    /// The audio input was lost or came back: for the operator.
+    Input(String),
 }
 
 /// When the rig thread may poll: every `interval_ms`, never inside the PTT settle window after
@@ -606,7 +618,7 @@ pub fn start(config: Config, parts: RuntimeParts) -> RuntimeHandle {
 
     // DSP thread.
     {
-        let (stop, int_tx) = (stop.clone(), int_tx.clone());
+        let (stop, int_tx, mono) = (stop.clone(), int_tx.clone(), mono.clone());
         let mut input = parts.input;
         threads.push(
             std::thread::Builder::new()
@@ -614,12 +626,20 @@ pub fn start(config: Config, parts: RuntimeParts) -> RuntimeHandle {
                 .spawn(move || {
                     let mut pipe = RxPipeline::new(input.sample_rate());
                     let mut running = true;
+                    let mut last_recovery_ms = 0;
+                    let mut not_reopened = String::new();
+                    // Set from a reopened stream until the scheduler's first verdict on it.
+                    let mut after_outage = false;
                     while !stop.load(Ordering::SeqCst) {
                         match input.next_block(Duration::from_millis(100)) {
                             Ok(Some(block)) => {
                                 running = true;
                                 for ev in pipe.push(&block) {
+                                    let after_outage = std::mem::take(&mut after_outage);
                                     match ev {
+                                        // The slots that passed while the input was gone, not a
+                                        // step of the system clock: the transmitter stays as it is.
+                                        SlotEvent::ClockStepped { from, to } if after_outage && to > from => {}
                                         SlotEvent::Ready(job) => match job_tx.try_send(job) {
                                             Ok(()) => {}
                                             Err(TrySendError::Full(job)) => {
@@ -643,6 +663,7 @@ pub fn start(config: Config, parts: RuntimeParts) -> RuntimeHandle {
                                 let health = AudioHealth {
                                     input_running: true,
                                     overruns: pipe.overruns(),
+                                    xruns: input.xruns(),
                                     drift_ppm: pipe.clock().drift_ppm().filter(|_| pipe.clock().is_locked()),
                                     epoch: pipe.clock().epoch(),
                                     level_dbfs: pipe.take_level_dbfs(),
@@ -650,11 +671,39 @@ pub fn start(config: Config, parts: RuntimeParts) -> RuntimeHandle {
                                 let _ = int_tx.try_send(Internal::Health(health));
                             }
                             Ok(None) => {}
-                            Err(_) => {
+                            Err(e) => {
                                 if running {
-                                    let _ = int_tx.try_send(Internal::Health(AudioHealth { input_running: false, ..Default::default() }));
+                                    running = false;
+                                    not_reopened.clear();
+                                    last_recovery_ms = mono.now_ms();
+                                    let health = AudioHealth {
+                                        input_running: false,
+                                        overruns: pipe.overruns(),
+                                        xruns: input.xruns(),
+                                        ..Default::default()
+                                    };
+                                    // Waits for room: nothing is being received meanwhile, and a
+                                    // lost report is a receiver that is dead without a word.
+                                    let _ = int_tx.send(Internal::Health(health));
+                                    let _ = int_tx.send(Internal::Input(format!("audio input failed: {e}; reception has stopped")));
+                                } else if mono.now_ms().saturating_sub(last_recovery_ms) >= INPUT_RECOVERY_INTERVAL_MS {
+                                    last_recovery_ms = mono.now_ms();
+                                    match input.recover() {
+                                        Ok(()) => {
+                                            // The stream's first block starts a new clock epoch.
+                                            let _ = int_tx.send(Internal::Input("audio input reopened".into()));
+                                            running = true;
+                                            after_outage = true;
+                                            continue;
+                                        }
+                                        // Said when it changes, not every 5 s.
+                                        Err(why) if why != not_reopened => {
+                                            let _ = int_tx.send(Internal::Input(format!("audio input not reopened: {why}")));
+                                            not_reopened = why;
+                                        }
+                                        Err(_) => {}
+                                    }
                                 }
-                                running = false;
                                 std::thread::sleep(Duration::from_millis(200));
                             }
                         }
@@ -1035,6 +1084,7 @@ impl Control {
             Internal::Rig(Err(e)) => self.engine.on_rig_offline(&e),
             Internal::DialSet(hz, r) => self.engine.on_dial_command_result(hz, r),
             Internal::Health(h) => self.engine.set_audio_health(h),
+            Internal::Input(s) => self.engine.push_event(Event::Audio(s)),
         }
     }
 
