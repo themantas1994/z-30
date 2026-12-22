@@ -13,6 +13,11 @@ updates:
     groups:
       rust:
         patterns: ["*"]
+        exclude-patterns: ["rand", "rand_*"]
+      # The benchmark's random source: a bump here is an instrument change and needs a new
+      # baseline, see docs/research-process.md.
+      instrument:
+        patterns: ["rand", "rand_*"]
     commit-message:
       prefix: "chore(deps)"
 

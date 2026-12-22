@@ -5,10 +5,14 @@ name: CI
 
 # Pushes to main, and pull requests. A push to a pull request's branch used to start this
 # workflow twice - once for the push, once for the pull request - on the same commit.
+# Weekly as well: a new RustSec advisory needs no push to appear. (GitHub pauses schedules in a
+# public repository after 60 days without activity.)
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "23 6 * * 1"
   workflow_dispatch:
 
 # Least privilege for GITHUB_TOKEN, set once at workflow level so every job inherits it.
